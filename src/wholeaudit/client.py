@@ -83,6 +83,24 @@ class RawAuditResponse:
     reasoning_tokens: int
     ttft_s: float
     total_latency_s: float
+    finish_reason: str | None = None
+
+
+def _raise_if_reasoning_exhausted(
+    content: str,
+    *,
+    finish_reason: str | None,
+    completion_tokens: int,
+    reasoning_tokens: int,
+) -> None:
+    """Fail loudly when the completion budget was spent without producing output."""
+    reasoning_only = completion_tokens > 0 and reasoning_tokens >= completion_tokens
+    if not content.strip() and (finish_reason == "length" or reasoning_only):
+        raise WholeAuditError(
+            "Model exhausted completion token budget before producing output "
+            f"(finish_reason={finish_reason!r}, completion_tokens={completion_tokens}, "
+            f"reasoning_tokens={reasoning_tokens}); increase --max-tokens or lower --reasoning-effort."
+        )
 
 
 def audit_fingerprint(repo_sha256: str, model: str, effort: str | None, focus: str) -> str:
@@ -150,6 +168,7 @@ class CassetteStore:
         rec = self._entries.get(fingerprint)
         if not rec:
             return None
+        fr = rec.get("finish_reason")
         return RawAuditResponse(
             content=str(rec.get("content") or ""),
             prompt_tokens=validate_int(rec.get("prompt_tokens", 0), "prompt_tokens", min_value=0),
@@ -164,13 +183,14 @@ class CassetteStore:
             total_latency_s=validate_finite_float(
                 rec.get("total_latency_s", 0.0), "total_latency_s", min_value=0.0
             ),
+            finish_reason=fr if isinstance(fr, str) else None,
         )
 
     def record(self, fingerprint: str, repo_name: str, resp: RawAuditResponse) -> None:
         ttft = validate_finite_float(resp.ttft_s, "ttft_s", min_value=0.0)
         total_dt = validate_finite_float(resp.total_latency_s, "total_latency_s", min_value=0.0)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        entry = {
+        entry: dict[str, Any] = {
             "fingerprint": fingerprint,
             "repo_name": repo_name,
             "content": resp.content,
@@ -185,6 +205,8 @@ class CassetteStore:
             "ttft_s": round(ttft, 4),
             "total_latency_s": round(total_dt, 4),
         }
+        if resp.finish_reason is not None:
+            entry["finish_reason"] = resp.finish_reason
         self._entries[fingerprint] = entry
         with self.path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(entry, allow_nan=False) + "\n")
@@ -330,13 +352,16 @@ class OpenAICompatClient:
             msg = choices[0].get("message")
             if isinstance(msg, dict):
                 content = _extract_text_content(msg.get("content"))
-        if not content.strip() and finish_reason == "length":
-            raise WholeAuditError(
-                "Model exhausted completion token budget before producing output "
-                "(finish_reason='length'); increase --max-tokens or lower --reasoning-effort."
-            )
         p, cached, out, reason = self._extract_usage(obj.get("usage"))
-        return RawAuditResponse(content, p, cached, out, reason, round(dt, 4), round(dt, 4))
+        _raise_if_reasoning_exhausted(
+            content,
+            finish_reason=finish_reason,
+            completion_tokens=out,
+            reasoning_tokens=reason,
+        )
+        return RawAuditResponse(
+            content, p, cached, out, reason, round(dt, 4), round(dt, 4), finish_reason=finish_reason
+        )
 
     def _parse_stream(self, resp: Iterable[bytes], t0: float) -> RawAuditResponse:
         parts: list[str] = []
@@ -386,15 +411,25 @@ class OpenAICompatClient:
             if joined.lstrip().startswith("{"):
                 return self._parse_non_stream(joined, total_dt)
         content = "".join(parts)
-        if not content.strip() and finish_reason == "length":
-            raise WholeAuditError(
-                "Model exhausted completion token budget before producing output "
-                "(finish_reason='length'); increase --max-tokens or lower --reasoning-effort."
-            )
+        p, cached, out, reason = self._extract_usage(usage_obj)
+        _raise_if_reasoning_exhausted(
+            content,
+            finish_reason=finish_reason,
+            completion_tokens=out,
+            reasoning_tokens=reason,
+        )
         if ttft is None:
             ttft = total_dt
-        p, cached, out, reason = self._extract_usage(usage_obj)
-        return RawAuditResponse(content, p, cached, out, reason, round(ttft, 4), round(total_dt, 4))
+        return RawAuditResponse(
+            content,
+            p,
+            cached,
+            out,
+            reason,
+            round(ttft, 4),
+            round(total_dt, 4),
+            finish_reason=finish_reason,
+        )
 
 
 def run_audit(
@@ -408,6 +443,7 @@ def run_audit(
     max_tokens: int = 24576,
     focus: str = "all",
     shift_tolerance: int = 5,
+    strict_grounding: bool = False,
     record_cassette: Path | None = None,
     replay_cassette: Path | None = None,
 ) -> AuditReport:
@@ -441,11 +477,33 @@ def run_audit(
         if record_cassette is not None:
             CassetteStore(record_cassette).record(fp, packed.repo_name, raw)
 
-    raw_findings = extract_findings_json(raw.content)
+    _raise_if_reasoning_exhausted(
+        raw.content,
+        finish_reason=raw.finish_reason,
+        completion_tokens=raw.completion_tokens,
+        reasoning_tokens=raw.reasoning_tokens,
+    )
+    if raw.finish_reason == "length":
+        raise WholeAuditError(
+            "Model output was truncated at max_tokens "
+            f"(finish_reason='length', completion_tokens={raw.completion_tokens}, "
+            f"reasoning_tokens={raw.reasoning_tokens}); increase --max-tokens or lower --reasoning-effort."
+        )
+    try:
+        raw_findings = extract_findings_json(raw.content, strict=True)
+    except WholeAuditError as exc:
+        if raw.completion_tokens > 0 and raw.reasoning_tokens >= raw.completion_tokens:
+            raise WholeAuditError(
+                "Model output was truncated before valid findings JSON completed "
+                f"(finish_reason={raw.finish_reason!r}, completion_tokens={raw.completion_tokens}, "
+                f"reasoning_tokens={raw.reasoning_tokens}); increase --max-tokens or lower --reasoning-effort."
+            ) from exc
+        raise
     verified_findings = build_and_verify_findings(
         raw_findings,
         Path(packed.root_path),
         shift_tolerance=shift_tolerance,
+        strict_grounding=strict_grounding,
     )
     summary = summarize_findings(verified_findings)
     usage = AuditUsage(

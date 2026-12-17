@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import re
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -17,15 +18,18 @@ from wholeaudit.client import (
     OpenAICompatClient,
     RawAuditResponse,
     audit_fingerprint,
+    run_audit,
 )
 from wholeaudit.models import AuditReport, ValidationError, WholeAuditError
 from wholeaudit.packer import pack_repository
 from wholeaudit.report import (
     load_json_report,
     render_html_report,
+    render_markdown_report,
     render_sarif,
     save_json_report,
 )
+from wholeaudit.verifier import summarize_findings
 
 
 def test_cli_pack_audit_replay_verify_and_sarif(tmp_path: Path) -> None:
@@ -328,3 +332,277 @@ def test_cli_validation_errors_and_broken_pipe(
 
     monkeypatch.setattr("builtins.print", raise_broken_pipe)
     assert main(["pack", str(repo), "--git-commits", "0"]) == 0
+
+
+def test_reasoning_truncation_and_malformed_llm_responses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo = tmp_path / "mini"
+    repo.mkdir()
+    (repo / "app.py").write_text("X = 1\n", encoding="utf-8")
+    packed = pack_repository(repo, git_log_commits=0)
+    client = OpenAICompatClient(base_url="https://api.example.com/v1", api_key="k", max_retries=0)
+
+    # 1. Streamed response with empty content and completion_tokens == reasoning_tokens > 0
+    #    raises even when finish_reason is "stop" rather than "length".
+    reason_only_sse = [
+        b'data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":512,"completion_tokens_details":{"reasoning_tokens":512}}}\n',
+        b"data: [DONE]\n",
+    ]
+    monkeypatch.setattr(
+        "wholeaudit.client.urllib.request.urlopen",
+        lambda req, timeout=0: _FakeResponse(reason_only_sse),
+    )
+    with pytest.raises(WholeAuditError, match="reasoning_tokens=512"):
+        client.complete(model="subq-savant-1.4", system_prompt="s", user_prompt="u")
+
+    # 2. Non-stream response with empty content and completion_tokens == reasoning_tokens > 0
+    non_stream_client = OpenAICompatClient(
+        base_url="https://api.example.com/v1", api_key="k", max_retries=0, stream=False
+    )
+    non_stream_body = json.dumps(
+        {
+            "choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 256,
+                "completion_tokens_details": {"reasoning_tokens": 256},
+            },
+        }
+    ).encode("utf-8")
+    monkeypatch.setattr(
+        "wholeaudit.client.urllib.request.urlopen",
+        lambda req, timeout=0: _FakeResponse([non_stream_body]),
+    )
+    with pytest.raises(WholeAuditError, match="reasoning_tokens=256"):
+        non_stream_client.complete(model="subq-savant-1.4", system_prompt="s", user_prompt="u")
+
+    # 3. Partial JSON cut off at finish_reason='length' raises in run_audit instead of returning []
+    partial_sse = [
+        b'data: {"choices":[{"delta":{"content":"{\\"findings\\": [{\\"id\\": \\"WA-001\\""}}]}\n',
+        b'data: {"choices":[{"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":128,"completion_tokens_details":{"reasoning_tokens":96}}}\n',
+        b"data: [DONE]\n",
+    ]
+    monkeypatch.setattr(
+        "wholeaudit.client.urllib.request.urlopen",
+        lambda req, timeout=0: _FakeResponse(partial_sse),
+    )
+    with pytest.raises(WholeAuditError, match="truncated"):
+        run_audit(packed, client=client, max_tokens=128)
+
+    # 4. Cassette replay fails non-zero on reasoning truncation or malformed/empty LLM output,
+    #    while valid {"findings": []} succeeds cleanly with 0 findings.
+    fp = audit_fingerprint(packed.content_sha256, "subq-savant-1.4", "low", "all")
+
+    reason_cassette = tmp_path / "reason_trunc.jsonl"
+    CassetteStore(reason_cassette).record(
+        fp, "mini", RawAuditResponse("", 100, 0, 512, 512, 0.5, 1.0)
+    )
+    assert (
+        main(
+            [
+                "audit",
+                str(repo),
+                "--git-commits",
+                "0",
+                "--replay-cassette",
+                str(reason_cassette),
+                "--fail-on",
+                "low",
+            ]
+        )
+        == 1
+    )
+
+    bad_json_cassette = tmp_path / "bad_json.jsonl"
+    CassetteStore(bad_json_cassette).record(
+        fp, "mini", RawAuditResponse("I cannot audit this right now.", 100, 0, 20, 0, 0.2, 0.3)
+    )
+    assert (
+        main(
+            ["audit", str(repo), "--git-commits", "0", "--replay-cassette", str(bad_json_cassette)]
+        )
+        == 1
+    )
+
+    clean_empty_cassette = tmp_path / "clean_empty.jsonl"
+    CassetteStore(clean_empty_cassette).record(
+        fp, "mini", RawAuditResponse('{"findings": []}', 100, 0, 10, 0, 0.2, 0.3)
+    )
+    assert (
+        main(
+            [
+                "audit",
+                str(repo),
+                "--git-commits",
+                "0",
+                "--replay-cassette",
+                str(clean_empty_cassette),
+                "--fail-on",
+                "info",
+            ]
+        )
+        == 0
+    )
+
+
+def test_cli_strict_grounding_across_subcommands(tmp_path: Path) -> None:
+    repo = tmp_path / "partial_repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("# App\nPort 8080.\n", encoding="utf-8")
+    (repo / "app.py").write_text("PORT = 8080\n", encoding="utf-8")
+
+    packed = pack_repository(repo, git_log_commits=0)
+    fp = audit_fingerprint(packed.content_sha256, "subq-savant-1.4", "low", "all")
+    cassette = tmp_path / "partial.jsonl"
+    payload = {
+        "findings": [
+            {
+                "id": "WA-001",
+                "title": "Partial citation test",
+                "severity": "high",
+                "category": "invariant",
+                "summary": "One valid citation, one hallucinated citation.",
+                "recommendation": "Check both.",
+                "evidence": [
+                    {"file": "README.md", "line_start": 2, "line_end": 2, "quote": "Port 8080."},
+                    {"file": "ghost.py", "line_start": 1, "line_end": 1, "quote": "GHOST = 1"},
+                ],
+            }
+        ]
+    }
+    CassetteStore(cassette).record(
+        fp, "partial_repo", RawAuditResponse(json.dumps(payload), 200, 0, 50, 10, 0.2, 0.4)
+    )
+
+    lenient_json = tmp_path / "lenient.json"
+    strict_json = tmp_path / "strict.json"
+    strict_sarif = tmp_path / "strict.sarif"
+
+    # Lenient default marks 1/2 grounded as verified=True and trips --fail-on high
+    assert (
+        main(
+            [
+                "audit",
+                str(repo),
+                "--git-commits",
+                "0",
+                "--replay-cassette",
+                str(cassette),
+                "--out-json",
+                str(lenient_json),
+                "--fail-on",
+                "high",
+            ]
+        )
+        == 2
+    )
+    assert load_json_report(lenient_json).findings[0].verified is True
+
+    # --strict-grounding requires grounding_ratio == 1.0, so verified=False and --fail-on high passes
+    assert (
+        main(
+            [
+                "audit",
+                str(repo),
+                "--git-commits",
+                "0",
+                "--replay-cassette",
+                str(cassette),
+                "--strict-grounding",
+                "--out-json",
+                str(strict_json),
+                "--fail-on",
+                "high",
+            ]
+        )
+        == 0
+    )
+    strict_rep = load_json_report(strict_json)
+    assert strict_rep.findings[0].verified is False
+    assert strict_rep.findings[0].grounding_ratio == 0.5
+
+    # verify and report subcommands honor --strict-grounding on the lenient JSON too
+    reverified_json = tmp_path / "reverified.json"
+    assert (
+        main(
+            [
+                "verify",
+                str(lenient_json),
+                str(repo),
+                "--strict-grounding",
+                "--out-json",
+                str(reverified_json),
+                "--fail-on",
+                "high",
+            ]
+        )
+        == 0
+    )
+    assert load_json_report(reverified_json).findings[0].verified is False
+
+    assert (
+        main(
+            [
+                "report",
+                str(lenient_json),
+                "--strict-grounding",
+                "--verified-only",
+                "--out-sarif",
+                str(strict_sarif),
+                "--fail-on",
+                "high",
+            ]
+        )
+        == 0
+    )
+    sarif_obj = json.loads(strict_sarif.read_text(encoding="utf-8"))
+    assert sarif_obj["runs"][0]["results"] == []
+
+
+def test_bundled_httpx_example_artifacts_valid() -> None:
+    example_dir = Path(__file__).resolve().parents[1] / "examples" / "httpx-audit"
+    report_path = example_dir / "report.json"
+    sarif_path = example_dir / "report.sarif"
+    html_path = example_dir / "report.html"
+    cassette_path = example_dir / "cassette.jsonl"
+
+    report = load_json_report(report_path)
+    assert report.schema_version == "1.0"
+    assert report.repo_name == "httpx"
+    assert report.files_packed == 111
+    assert report.git_log_included is True
+    assert len(report.findings) == 11
+    assert all(f.verified and f.grounding_ratio == 1.0 for f in report.findings)
+    assert report.summary == summarize_findings(report.findings)
+
+    sarif = json.loads(sarif_path.read_text(encoding="utf-8"))
+    assert sarif["$schema"] == "https://json.schemastore.org/sarif-2.1.0.json"
+    assert sarif["version"] == "2.1.0"
+    assert isinstance(sarif["runs"], list) and len(sarif["runs"]) == 1
+    run = sarif["runs"][0]
+    assert run["tool"]["driver"]["name"] == "wholeaudit"
+    rule_ids = {r["id"] for r in run["tool"]["driver"]["rules"]}
+    assert len(run["results"]) == 11
+    for res in run["results"]:
+        assert res["ruleId"] in rule_ids
+        assert res["level"] in {"error", "warning", "note"}
+        assert res["message"]["text"]
+        assert res["locations"]
+        for loc in res["locations"]:
+            phys = loc["physicalLocation"]
+            uri = phys["artifactLocation"]["uri"]
+            assert uri and "\\" not in uri and not uri.startswith("./")
+            assert phys["region"]["startLine"] >= 1
+            assert phys["region"]["endLine"] >= phys["region"]["startLine"]
+    assert render_sarif(report) == sarif
+
+    cassette = CassetteStore(cassette_path)
+    assert len(cassette._entries) == 1
+    assert "# wholeaudit Report: `httpx`" in render_markdown_report(report)
+
+    html_text = html_path.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in html_text
+    assert not re.search(r"""(?:src|href)\s*=\s*["']https?://""", html_text, re.IGNORECASE)
+    for idx in range(1, 12):
+        assert f"WA-{idx:03d}" in html_text

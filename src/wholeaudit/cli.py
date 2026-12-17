@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from wholeaudit.client import DEFAULT_BASE_URL, DEFAULT_MODEL, OpenAICompatClient, run_audit
@@ -30,7 +31,11 @@ from wholeaudit.report import (
     render_sarif,
     save_json_report,
 )
-from wholeaudit.verifier import build_and_verify_findings, summarize_findings
+from wholeaudit.verifier import (
+    apply_strict_grounding,
+    build_and_verify_findings,
+    summarize_findings,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -48,6 +53,13 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=25,
         help="Number of git log commits to include (0 disables)",
+    )
+    pack_p.add_argument(
+        "--no-gitignore",
+        action="store_false",
+        dest="respect_gitignore",
+        default=True,
+        help="Ignore .gitignore rules and pack all non-excluded files",
     )
     pack_p.add_argument(
         "--out-txt", type=Path, help="Optional file path to dump packed line-numbered snapshot"
@@ -91,7 +103,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     aud_p.add_argument("--timeout", type=float, default=300.0, help="HTTP timeout in seconds")
     aud_p.add_argument(
+        "--no-gitignore",
+        action="store_false",
+        dest="respect_gitignore",
+        default=True,
+        help="Ignore .gitignore rules and pack all non-excluded files",
+    )
+    aud_p.add_argument(
         "--shift-tolerance", type=int, default=5, help="Line shift tolerance for quote verification"
+    )
+    aud_p.add_argument(
+        "--strict-grounding",
+        action="store_true",
+        help="Require all citations on a finding to verify (grounding_ratio == 1.0)",
     )
     aud_p.add_argument(
         "--verified-only",
@@ -122,6 +146,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ver_p.add_argument("report_json", type=Path, help="Path to wholeaudit JSON report")
     ver_p.add_argument("repo_path", type=Path, help="Path to local repository")
     ver_p.add_argument("--shift-tolerance", type=int, default=5, help="Line shift tolerance")
+    ver_p.add_argument(
+        "--strict-grounding",
+        action="store_true",
+        help="Require all citations on a finding to verify (grounding_ratio == 1.0)",
+    )
     ver_p.add_argument("--out-json", type=Path, help="Write updated JSON report")
     ver_p.add_argument(
         "--fail-on",
@@ -136,6 +165,11 @@ def _build_parser() -> argparse.ArgumentParser:
     rep_p.add_argument("report_json", type=Path, help="Path to wholeaudit JSON report")
     rep_p.add_argument(
         "--verified-only", action="store_true", help="Only include verified findings"
+    )
+    rep_p.add_argument(
+        "--strict-grounding",
+        action="store_true",
+        help="Require grounding_ratio == 1.0 (all citations grounded) when evaluating verified findings",
     )
     rep_p.add_argument("--out-md", type=Path, help="Write Markdown report")
     rep_p.add_argument("--out-html", type=Path, help="Write HTML report")
@@ -199,6 +233,7 @@ def _cmd_pack(args: argparse.Namespace) -> int:
         args.repo_path,
         max_tokens=max_tokens,
         git_log_commits=git_commits,
+        respect_gitignore=args.respect_gitignore,
     )
     if args.out_txt:
         _write_lf(args.out_txt, packed.rendered_text)
@@ -221,6 +256,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         args.repo_path,
         max_tokens=max_input_tokens,
         git_log_commits=git_commits,
+        respect_gitignore=args.respect_gitignore,
     )
     effort = None if args.reasoning_effort == "none" else args.reasoning_effort
 
@@ -255,6 +291,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         max_tokens=max_tokens,
         focus=args.focus,
         shift_tolerance=shift_tolerance,
+        strict_grounding=args.strict_grounding,
         record_cassette=args.record_cassette,
         replay_cassette=args.replay_cassette,
     )
@@ -304,22 +341,13 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         }
         for f in report.findings
     ]
-    reverified = build_and_verify_findings(raw_findings, repo_root, shift_tolerance=shift_tolerance)
-    updated = AuditReport(
-        schema_version=report.schema_version,
-        repo_name=report.repo_name,
-        model=report.model,
-        base_url=report.base_url,
-        reasoning_effort=report.reasoning_effort,
-        created_at=report.created_at,
-        files_packed=report.files_packed,
-        files_skipped=report.files_skipped,
-        git_log_included=report.git_log_included,
-        repo_sha256=report.repo_sha256,
-        usage=report.usage,
-        findings=reverified,
-        summary=summarize_findings(reverified),
+    reverified = build_and_verify_findings(
+        raw_findings,
+        repo_root,
+        shift_tolerance=shift_tolerance,
+        strict_grounding=args.strict_grounding,
     )
+    updated = replace(report, findings=reverified, summary=summarize_findings(reverified))
     if args.out_json:
         save_json_report(updated, args.out_json)
     print(render_markdown_report(updated))
@@ -328,6 +356,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 def _cmd_report(args: argparse.Namespace) -> int:
     report = load_json_report(args.report_json)
+    if args.strict_grounding:
+        strict_findings = apply_strict_grounding(report.findings)
+        report = replace(
+            report, findings=strict_findings, summary=summarize_findings(strict_findings)
+        )
     _write_outputs(
         report,
         out_md=args.out_md,

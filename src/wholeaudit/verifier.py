@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from wholeaudit.models import (
     AuditFinding,
     EvidenceCitation,
     ValidationError,
+    WholeAuditError,
     reject_nonfinite_json,
     validate_int,
 )
@@ -44,10 +46,16 @@ def _extract_braced_candidates(text: str) -> list[str]:
     return candidates
 
 
-def extract_findings_json(raw_text: str) -> list[dict[str, Any]]:
-    """Extract a list of finding dicts from raw model output (tolerating code fences)."""
+def extract_findings_json(raw_text: str, *, strict: bool = False) -> list[dict[str, Any]]:
+    """Extract a list of finding dicts from raw model output (tolerating code fences).
+
+    When ``strict=True``, empty output, unparseable/truncated JSON, or unexpected JSON
+    shapes raise ``WholeAuditError`` instead of silently returning ``[]``.
+    """
     cleaned = raw_text.strip()
     if not cleaned:
+        if strict:
+            raise WholeAuditError("Model returned empty output instead of findings JSON.")
         return []
 
     candidates: list[str] = [cleaned]
@@ -61,17 +69,45 @@ def extract_findings_json(raw_text: str) -> list[dict[str, Any]]:
     candidates.extend(_extract_braced_candidates(cleaned))
 
     parsed: Any = None
+    parsed_ok = False
     for cand in candidates:
         try:
             parsed = _loads_strict(cand)
+            parsed_ok = True
             break
         except (json.JSONDecodeError, ValidationError):
             continue
 
-    if isinstance(parsed, dict) and isinstance(parsed.get("findings"), list):
-        return [item for item in parsed["findings"] if isinstance(item, dict)]
+    if not parsed_ok:
+        if strict:
+            raise WholeAuditError(
+                "Model output did not contain valid findings JSON; response may be truncated or malformed."
+            )
+        return []
+
+    if isinstance(parsed, dict):
+        findings_val = parsed.get("findings")
+        if isinstance(findings_val, list):
+            if strict and any(not isinstance(item, dict) for item in findings_val):
+                raise WholeAuditError("Each entry in model JSON 'findings' must be a JSON object.")
+            return [item for item in findings_val if isinstance(item, dict)]
+        if strict:
+            raise WholeAuditError(
+                "Model JSON object must contain a 'findings' list (got keys: "
+                + ", ".join(sorted(str(k) for k in parsed))
+                + ")."
+            )
+        return []
+
     if isinstance(parsed, list):
+        if strict and any(not isinstance(item, dict) for item in parsed):
+            raise WholeAuditError("Each entry in model JSON findings array must be a JSON object.")
         return [item for item in parsed if isinstance(item, dict)]
+
+    if strict:
+        raise WholeAuditError(
+            f"Model JSON root must be an object or array of findings, got {type(parsed).__name__}."
+        )
     return []
 
 
@@ -189,11 +225,33 @@ def _safe_line_num(value: Any, default: int) -> int:
         return default
 
 
+def _citation_verification_stats(
+    citations: list[EvidenceCitation], *, strict_grounding: bool = False
+) -> tuple[bool, float]:
+    if not citations:
+        return False, 0.0
+    grounded = sum(1 for c in citations if c.status in {"exact", "shifted"})
+    ratio = round(grounded / len(citations), 4)
+    is_verified = (grounded == len(citations)) if strict_grounding else (grounded > 0)
+    return is_verified, ratio
+
+
+def apply_strict_grounding(findings: list[AuditFinding]) -> list[AuditFinding]:
+    """Re-evaluate finding verification requiring grounding_ratio == 1.0 (all citations grounded)."""
+    updated: list[AuditFinding] = []
+    for finding in findings:
+        is_verified, ratio = _citation_verification_stats(finding.evidence, strict_grounding=True)
+        updated.append(replace(finding, verified=is_verified, grounding_ratio=ratio))
+    updated.sort(key=lambda f: (not f.verified, SEVERITY_RANK.get(f.severity, 99), f.finding_id))
+    return updated
+
+
 def build_and_verify_findings(
     raw_findings: list[dict[str, Any]],
     repo_root: Path,
     *,
     shift_tolerance: int = 5,
+    strict_grounding: bool = False,
 ) -> list[AuditFinding]:
     """Normalize LLM findings and verify every file:line citation against repo_root."""
     shift_tolerance = max(0, shift_tolerance)
@@ -228,9 +286,9 @@ def build_and_verify_findings(
             )
             citations.append(verify_citation(repo_root, raw_cit, shift_tolerance=shift_tolerance))
 
-        grounded = sum(1 for c in citations if c.status in {"exact", "shifted"})
-        ratio = round(grounded / len(citations), 4) if citations else 0.0
-        is_verified = bool(citations) and grounded > 0
+        is_verified, ratio = _citation_verification_stats(
+            citations, strict_grounding=strict_grounding
+        )
 
         verified_list.append(
             AuditFinding(

@@ -167,6 +167,90 @@ def _collect_git_log(repo_root: Path, max_commits: int) -> str:
     return ""
 
 
+def _list_git_unignored_files(repo_root: Path) -> list[str] | None:
+    """List tracked and non-ignored untracked files via git ls-files when inside a git repo."""
+    git_entry = repo_root / ".git"
+    if not (git_entry.is_file() or (git_entry / "HEAD").is_file()):
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotePath=false",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    stdout = (
+        proc.stdout.decode("utf-8", errors="replace")
+        if isinstance(proc.stdout, bytes)
+        else (proc.stdout or "")
+    )
+    paths: list[str] = []
+    for raw_entry in stdout.split("\x00"):
+        rel = raw_entry.replace("\\", "/")
+        if rel:
+            paths.append(rel)
+    return sorted(set(paths))
+
+
+def _discover_repo_files(
+    root: Path,
+    root_norm: str,
+    *,
+    respect_gitignore: bool,
+) -> list[tuple[str, Path]]:
+    """Collect candidate (rel_path, full_path) pairs honoring .gitignore when inside a git repo."""
+    git_files = _list_git_unignored_files(root) if respect_gitignore else None
+    discovered: list[tuple[str, Path]] = []
+    if git_files is not None:
+        for rel in git_files:
+            rel_path = Path(rel)
+            if any(
+                part in EXCLUDED_DIRS or part.endswith(".egg-info") for part in rel_path.parts[:-1]
+            ):
+                continue
+            fpath = root / rel_path
+            if not fpath.exists() and not fpath.is_symlink():
+                # Tracked file deleted in working tree; skip quietly.
+                continue
+            if fpath.is_dir() and not fpath.is_symlink():
+                # Gitlink / submodule directory entry.
+                continue
+            discovered.append((rel, fpath))
+        return discovered
+
+    for cur_root, dirs, files in os.walk(root):
+        cur_path = Path(cur_root)
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in EXCLUDED_DIRS
+            and not d.endswith(".egg-info")
+            and _is_within_root(root_norm, cur_path / d)
+        )
+        for fname in sorted(files):
+            fpath = cur_path / fname
+            rel = fpath.relative_to(root).as_posix()
+            discovered.append((rel, fpath))
+    return discovered
+
+
 def pack_repository(
     repo_path: Path,
     *,
@@ -174,6 +258,7 @@ def pack_repository(
     max_file_bytes: int = 512_000,
     git_log_commits: int = 25,
     chars_per_token: float = DEFAULT_CHARS_PER_TOKEN,
+    respect_gitignore: bool = True,
 ) -> PackedRepo:
     """Pack a local repository into a deterministic, 1-indexed line-numbered snapshot."""
     max_tokens = validate_int(max_tokens, "max_tokens", min_value=1)
@@ -196,27 +281,17 @@ def pack_repository(
     candidates: list[tuple[int, str, str, Path]] = []
     skipped: list[str] = []
 
-    for cur_root, dirs, files in os.walk(root):
-        cur_path = Path(cur_root)
-        dirs[:] = sorted(
-            d
-            for d in dirs
-            if d not in EXCLUDED_DIRS
-            and not d.endswith(".egg-info")
-            and _is_within_root(root_norm, cur_path / d)
-        )
-        for fname in sorted(files):
-            fpath = cur_path / fname
-            rel = fpath.relative_to(root).as_posix()
-            if (
-                fname in EXCLUDED_FILES
-                or not _is_within_root(root_norm, fpath)
-                or not _is_likely_text(fpath, max_file_bytes)
-            ):
-                skipped.append(rel)
-                continue
-            prio, tier = _file_priority_tier(rel)
-            candidates.append((prio, rel, tier, fpath))
+    for rel, fpath in _discover_repo_files(root, root_norm, respect_gitignore=respect_gitignore):
+        fname = fpath.name
+        if (
+            fname in EXCLUDED_FILES
+            or not _is_within_root(root_norm, fpath)
+            or not _is_likely_text(fpath, max_file_bytes)
+        ):
+            skipped.append(rel)
+            continue
+        prio, tier = _file_priority_tier(rel)
+        candidates.append((prio, rel, tier, fpath))
 
     candidates.sort(key=lambda item: (item[0], item[1]))
 

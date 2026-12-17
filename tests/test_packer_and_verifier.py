@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -11,11 +12,13 @@ from wholeaudit.models import (
     EvidenceCitation,
     PricingConfig,
     ValidationError,
+    WholeAuditError,
     validate_finite_float,
     validate_int,
 )
 from wholeaudit.packer import _collect_git_log, pack_repository
 from wholeaudit.verifier import (
+    apply_strict_grounding,
     build_and_verify_findings,
     extract_findings_json,
     summarize_findings,
@@ -262,3 +265,105 @@ Trailing note"""
     assert built[0].title == "Untitled finding"
     assert built[0].verified is True
     assert built[0].evidence[0].line_start == 1 and built[0].evidence[0].line_end == 1
+
+
+def test_pack_repository_respects_gitignore(tmp_path: Path) -> None:
+    repo = tmp_path / "git_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "ignored_dir").mkdir()
+    (repo / ".gitignore").write_text("*.log\nsecret.env\nignored_dir/\n", encoding="utf-8")
+    (repo / "README.md").write_text("# Git Repo\n", encoding="utf-8")
+    (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "src" / "deleted.py").write_text("OLD = 1\n", encoding="utf-8")
+    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "Initial",
+        ],
+        cwd=str(repo),
+        check=True,
+        capture_output=True,
+    )
+
+    # Simulate unstaged deletion of a tracked file plus ignored and unignored untracked files
+    (repo / "src" / "deleted.py").unlink()
+    (repo / "debug.log").write_text("trace line\n", encoding="utf-8")
+    (repo / "secret.env").write_text("API_KEY=123\n", encoding="utf-8")
+    (repo / "ignored_dir" / "gen.py").write_text("GEN = True\n", encoding="utf-8")
+    (repo / "src" / "untracked_keep.py").write_text("KEEP = True\n", encoding="utf-8")
+
+    packed = pack_repository(repo, git_log_commits=5)
+    packed_paths = {f.rel_path for f in packed.files}
+    assert {"README.md", "src/app.py", "src/untracked_keep.py", ".gitignore"} <= packed_paths
+    assert "debug.log" not in packed_paths
+    assert "secret.env" not in packed_paths
+    assert "ignored_dir/gen.py" not in packed_paths
+    assert "src/deleted.py" not in packed_paths
+    assert "uv.lock" in packed.skipped_files
+    assert "debug.log" not in packed.skipped_files
+
+    unfiltered = pack_repository(repo, git_log_commits=0, respect_gitignore=False)
+    unfiltered_paths = {f.rel_path for f in unfiltered.files}
+    assert {"debug.log", "secret.env", "ignored_dir/gen.py"} <= unfiltered_paths
+
+
+def test_strict_grounding_and_strict_json_extraction(tmp_path: Path) -> None:
+    repo = _make_sample_repo(tmp_path)
+    raw_findings = [
+        {
+            "id": "WA-001",
+            "title": "Partially grounded finding",
+            "severity": "high",
+            "category": "doc_drift",
+            "summary": "One citation exists, one is hallucinated.",
+            "recommendation": "Fix the mismatch.",
+            "evidence": [
+                {
+                    "file": "src/config.py",
+                    "line_start": 1,
+                    "line_end": 1,
+                    "quote": "DEFAULT_TIMEOUT = 5",
+                },
+                {"file": "src/missing.py", "line_start": 1, "line_end": 1, "quote": "NOPE = 1"},
+            ],
+        }
+    ]
+
+    lenient = build_and_verify_findings(raw_findings, repo, strict_grounding=False)
+    assert lenient[0].grounding_ratio == 0.5
+    assert lenient[0].verified is True
+
+    strict = build_and_verify_findings(raw_findings, repo, strict_grounding=True)
+    assert strict[0].grounding_ratio == 0.5
+    assert strict[0].verified is False
+
+    tightened = apply_strict_grounding(lenient)
+    assert tightened[0].verified is False
+    assert tightened[0].grounding_ratio == 0.5
+
+    assert extract_findings_json('{"findings": []}', strict=True) == []
+    assert extract_findings_json("[]", strict=True) == []
+
+    for bad_payload in (
+        "",
+        "   \n  ",
+        "No JSON here, sorry.",
+        '{"findings": [{"id": "WA-001"',
+        '{"error": "rate limit"}',
+        '{"findings": "none"}',
+        '{"findings": ["not-an-object"]}',
+        '{"findings": [{"id": "x", "x": NaN}]}',
+    ):
+        assert extract_findings_json(bad_payload) == []
+        with pytest.raises(WholeAuditError):
+            extract_findings_json(bad_payload, strict=True)

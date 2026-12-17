@@ -21,7 +21,13 @@ from wholeaudit.report import (
     render_sarif,
     save_json_report,
 )
-from wholeaudit.verifier import build_and_verify_findings, summarize_findings, verify_citation
+from wholeaudit.verifier import (
+    apply_strict_grounding,
+    build_and_verify_findings,
+    extract_findings_json,
+    summarize_findings,
+    verify_citation,
+)
 
 __version__ = VERSION
 
@@ -38,7 +44,9 @@ __all__ = [
     "PricingConfig",
     "ValidationError",
     "WholeAuditError",
+    "apply_strict_grounding",
     "build_and_verify_findings",
+    "extract_findings_json",
     "load_json_report",
     "pack_repository",
     "render_html_report",
