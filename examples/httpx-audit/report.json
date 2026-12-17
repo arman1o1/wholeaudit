@@ -1,0 +1,482 @@
+{
+  "schema_version": "1.0",
+  "repo_name": "httpx",
+  "model": "subq-savant-1.4",
+  "base_url": "https://api.subq.ai/v1",
+  "reasoning_effort": "low",
+  "created_at": "2026-12-14T04:14:27+00:00",
+  "files_packed": 111,
+  "files_skipped": 14,
+  "git_log_included": true,
+  "repo_sha256": "e79c143b7c7e5c307998c8b1",
+  "usage": {
+    "prompt_tokens": 380681,
+    "cached_tokens": 380672,
+    "completion_tokens": 13733,
+    "reasoning_tokens": 10181,
+    "ttft_s": 2.3866,
+    "total_latency_s": 164.0915,
+    "estimated_cost_usd": 0.010674
+  },
+  "summary": {
+    "total_findings": 11,
+    "verified_findings": 11,
+    "unverified_findings": 0,
+    "finding_verification_rate": 1.0,
+    "total_citations": 30,
+    "grounded_citations": 30,
+    "citation_grounding_rate": 1.0,
+    "by_severity": {
+      "critical": 0,
+      "high": 0,
+      "medium": 8,
+      "low": 3,
+      "info": 0
+    },
+    "verified_by_severity": {
+      "critical": 0,
+      "high": 0,
+      "medium": 8,
+      "low": 3,
+      "info": 0
+    },
+    "by_category": {
+      "reliability": 1,
+      "doc_drift": 10
+    }
+  },
+  "findings": [
+    {
+      "finding_id": "WA-001",
+      "title": "Malformed Digest challenge with an empty value crashes with IndexError instead of ProtocolError",
+      "severity": "medium",
+      "category": "reliability",
+      "summary": "DigestAuth._parse_challenge() passes every parsed challenge value through `httpx._utils.unquote()`, which indexes `value[0]` unconditionally. A server can send a syntactically plausible but malformed `WWW-Authenticate: Digest realm=` header, producing an empty value; `unquote(\"\")` then raises `IndexError: string index out of range` rather than the intended `httpx.ProtocolError`. The surrounding code only converts `KeyError` into `ProtocolError`, so callers (e.g. `client.get(..., auth=httpx.DigestAuth(...))`) see an unexpected internal error for attacker-controlled response headers.",
+      "recommendation": "Make `unquote()` empty-string safe (e.g. `if not value: return value` before indexing), and/or validate challenge values in `_parse_challenge()` and raise `ProtocolError` for empty realm/nonce values.",
+      "evidence": [
+        {
+          "file": "httpx/_utils.py",
+          "line_start": 91,
+          "line_end": 92,
+          "quote": "return value[1:-1] if value[0] == value[-1] == '\"' else value",
+          "status": "exact",
+          "verified_line_start": 91,
+          "verified_line_end": 92,
+          "actual_snippet": "def unquote(value: str) -> str:\n    return value[1:-1] if value[0] == value[-1] == '\"' else value"
+        },
+        {
+          "file": "httpx/_auth.py",
+          "line_start": 238,
+          "line_end": 240,
+          "quote": "header_dict[key] = unquote(value)",
+          "status": "exact",
+          "verified_line_start": 238,
+          "verified_line_end": 240,
+          "actual_snippet": "        for field in parse_http_list(fields):\n            key, value = field.strip().split(\"=\", 1)\n            header_dict[key] = unquote(value)"
+        },
+        {
+          "file": "httpx/_auth.py",
+          "line_start": 251,
+          "line_end": 253,
+          "quote": "message = \"Malformed Digest WWW-Authenticate header\"",
+          "status": "exact",
+          "verified_line_start": 251,
+          "verified_line_end": 253,
+          "actual_snippet": "        except KeyError as exc:\n            message = \"Malformed Digest WWW-Authenticate header\"\n            raise ProtocolError(message, request=request) from exc"
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-002",
+      "title": "README and docs/index.md still claim Python 3.9+, while the package requires 3.10+",
+      "severity": "medium",
+      "category": "doc_drift",
+      "summary": "`pyproject.toml` sets `requires-python = \">=3.10\"` and the 0.29.0 changelog states the minimum supported Python is now 3.10, but both the README and the documentation landing page advertise Python 3.9+. Users on 3.9 will believe the project supports them and hit installation or syntax failures.",
+      "recommendation": "Update the README and docs/index.md to state Python 3.10+, ideally deriving the statement from the same source as `pyproject.toml`.",
+      "evidence": [
+        {
+          "file": "README.md",
+          "line_start": 104,
+          "line_end": 104,
+          "quote": "HTTPX requires Python 3.9+.",
+          "status": "exact",
+          "verified_line_start": 104,
+          "verified_line_end": 104,
+          "actual_snippet": "HTTPX requires Python 3.9+."
+        },
+        {
+          "file": "docs/index.md",
+          "line_start": 148,
+          "line_end": 148,
+          "quote": "HTTPX requires Python 3.9+",
+          "status": "exact",
+          "verified_line_start": 148,
+          "verified_line_end": 148,
+          "actual_snippet": "HTTPX requires Python 3.9+"
+        },
+        {
+          "file": "pyproject.toml",
+          "line_start": 9,
+          "line_end": 9,
+          "quote": "requires-python = \">=3.10\"",
+          "status": "exact",
+          "verified_line_start": 9,
+          "verified_line_end": 9,
+          "actual_snippet": "requires-python = \">=3.10\""
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-003",
+      "title": "Dependency documentation lists `sniffio` but the package depends on `anyio`",
+      "severity": "medium",
+      "category": "doc_drift",
+      "summary": "The README and docs/index.md dependency sections list `sniffio` for async-library autodetection, but `pyproject.toml` declares `anyio` as a runtime dependency (and `sniffio` is no longer a direct dependency). Anyone reconstructing the environment from the docs, or auditing dependencies, gets a mismatched picture of what HTTPX actually installs.",
+      "recommendation": "Replace the `sniffio` entry with `anyio` in README.md and docs/index.md (and mention sniffio only if it is genuinely a direct dependency).",
+      "evidence": [
+        {
+          "file": "README.md",
+          "line_start": 130,
+          "line_end": 130,
+          "quote": "* `sniffio` - Async library autodetection.",
+          "status": "exact",
+          "verified_line_start": 130,
+          "verified_line_end": 130,
+          "actual_snippet": "* `sniffio` - Async library autodetection."
+        },
+        {
+          "file": "docs/index.md",
+          "line_start": 113,
+          "line_end": 113,
+          "quote": "* `sniffio` - Async library autodetection.",
+          "status": "exact",
+          "verified_line_start": 113,
+          "verified_line_end": 113,
+          "actual_snippet": "* `sniffio` - Async library autodetection."
+        },
+        {
+          "file": "pyproject.toml",
+          "line_start": 33,
+          "line_end": 33,
+          "quote": "\"anyio\",",
+          "status": "exact",
+          "verified_line_start": 33,
+          "verified_line_end": 33,
+          "actual_snippet": "    \"anyio\","
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-004",
+      "title": "API reference documents removed Response.next()/anext() methods",
+      "severity": "medium",
+      "category": "doc_drift",
+      "summary": "docs/api.md lists `.next()` and `.anext()` on `Response`, but these were removed in 0.16.0 in favour of the `next_request` attribute, and `httpx.Response` no longer defines them. Code written from the API reference will fail with AttributeError.",
+      "recommendation": "Remove `.next()`/`.anext()` from docs/api.md and document `.next_request` (already listed at line 66) as the replacement.",
+      "evidence": [
+        {
+          "file": "docs/api.md",
+          "line_start": 81,
+          "line_end": 81,
+          "quote": "* `def .next()` - **Response**",
+          "status": "exact",
+          "verified_line_start": 81,
+          "verified_line_end": 81,
+          "actual_snippet": "* `def .next()` - **Response**"
+        },
+        {
+          "file": "docs/api.md",
+          "line_start": 88,
+          "line_end": 88,
+          "quote": "* `def .anext()` - **Response**",
+          "status": "exact",
+          "verified_line_start": 88,
+          "verified_line_end": 88,
+          "actual_snippet": "* `def .anext()` - **Response**"
+        },
+        {
+          "file": "httpx/_models.py",
+          "line_start": 538,
+          "line_end": 538,
+          "quote": "self.next_request: Request | None = None",
+          "status": "exact",
+          "verified_line_start": 538,
+          "verified_line_end": 538,
+          "actual_snippet": "        self.next_request: Request | None = None"
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-005",
+      "title": "API reference documents URL.authority / URL.is_ssl and a copy_with(authority=...) argument that no longer exist",
+      "severity": "medium",
+      "category": "doc_drift",
+      "summary": "docs/api.md describes `URL.authority`, `URL.is_ssl`, and `URL.copy_with([scheme], [authority], ...)`. The URL class exposes `netloc` (not `authority`), has no `is_ssl` property (removed in favour of `scheme == \"https\"`), and `URL.__init__` rejects an `authority` keyword (the allowed set contains `netloc`). The documented API therefore does not match the implementation.",
+      "recommendation": "Update docs/api.md: replace `.authority` with `.netloc`, drop `.is_ssl`, and change `copy_with` to list valid keywords such as `netloc`, `raw_path`, etc.",
+      "evidence": [
+        {
+          "file": "docs/api.md",
+          "line_start": 119,
+          "line_end": 119,
+          "quote": "* `.authority` - **str**",
+          "status": "exact",
+          "verified_line_start": 119,
+          "verified_line_end": 119,
+          "actual_snippet": "* `.authority` - **str**"
+        },
+        {
+          "file": "docs/api.md",
+          "line_start": 126,
+          "line_end": 126,
+          "quote": "* `.is_ssl` - **bool**",
+          "status": "exact",
+          "verified_line_start": 126,
+          "verified_line_end": 126,
+          "actual_snippet": "* `.is_ssl` - **bool**"
+        },
+        {
+          "file": "docs/api.md",
+          "line_start": 129,
+          "line_end": 129,
+          "quote": "* `def .copy_with([scheme], [authority], [path], [query], [fragment])` - **URL**",
+          "status": "exact",
+          "verified_line_start": 129,
+          "verified_line_end": 129,
+          "actual_snippet": "* `def .copy_with([scheme], [authority], [path], [query], [fragment])` - **URL**"
+        },
+        {
+          "file": "httpx/_urls.py",
+          "line_start": 79,
+          "line_end": 92,
+          "quote": "\"netloc\": bytes,",
+          "status": "exact",
+          "verified_line_start": 79,
+          "verified_line_end": 92,
+          "actual_snippet": "            allowed = {\n                \"scheme\": str,\n                \"username\": str,\n                \"password\": str,\n                \"userinfo\": bytes,\n                \"host\": str,\n                \"port\": int,\n                \"netloc\": bytes,\n                \"path\": str,\n                \"query\":"
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-006",
+      "title": "Transports docs use a non-existent `httpx.Mounts` class and a syntactically invalid dict",
+      "severity": "medium",
+      "category": "doc_drift",
+      "summary": "The custom-transport example in docs/advanced/transports.md constructs `httpx.Mounts({...})`, but no `Mounts` class is exported by httpx (mounts are passed as a plain mapping to `Client(mounts=...)`). The example dictionary is also missing a comma between the `'http://'` and `'https://'` entries, so the snippet cannot run even if `Mounts` existed.",
+      "recommendation": "Rewrite the example to use `mounts = {...}` passed via `httpx.Client(mounts=mounts)` (or a transport swap), and add the missing comma.",
+      "evidence": [
+        {
+          "file": "docs/advanced/transports.md",
+          "line_start": 190,
+          "line_end": 194,
+          "quote": "transport = httpx.Mounts({",
+          "status": "exact",
+          "verified_line_start": 190,
+          "verified_line_end": 194,
+          "actual_snippet": "transport = httpx.Mounts({\n    'http://': HTTPSRedirect()\n    'https://': httpx.HTTPTransport()\n})\nclient = httpx.Client(transport=transport)"
+        },
+        {
+          "file": "docs/advanced/transports.md",
+          "line_start": 191,
+          "line_end": 192,
+          "quote": "'http://': HTTPSRedirect()",
+          "status": "exact",
+          "verified_line_start": 191,
+          "verified_line_end": 192,
+          "actual_snippet": "    'http://': HTTPSRedirect()\n    'https://': httpx.HTTPTransport()"
+        },
+        {
+          "file": "httpx/_client.py",
+          "line_start": 652,
+          "line_end": 652,
+          "quote": "mounts: None | (typing.Mapping[str, BaseTransport | None]) = None,",
+          "status": "exact",
+          "verified_line_start": 652,
+          "verified_line_end": 652,
+          "actual_snippet": "        mounts: None | (typing.Mapping[str, BaseTransport | None]) = None,"
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-007",
+      "title": "Custom transport example documents the pre-0.18 handle_request signature",
+      "severity": "medium",
+      "category": "doc_drift",
+      "summary": "docs/advanced/transports.md shows a `BaseTransport` subclass implementing `handle_request(self, method, url, headers, stream, extensions)` and returning a `(status, headers, stream, extensions)` tuple. The current Transport API is `handle_request(request: Request) -> Response`; following the documentation produces a transport that fails at runtime.",
+      "recommendation": "Replace the example with the current API (accept a `Request`, return a `Response`), matching the `BaseTransport.handle_request` docstring.",
+      "evidence": [
+        {
+          "file": "docs/advanced/transports.md",
+          "line_start": 285,
+          "line_end": 285,
+          "quote": "def handle_request(self, method, url, headers, stream, extensions):",
+          "status": "exact",
+          "verified_line_start": 285,
+          "verified_line_end": 285,
+          "actual_snippet": "    def handle_request(self, method, url, headers, stream, extensions):"
+        },
+        {
+          "file": "docs/advanced/transports.md",
+          "line_start": 294,
+          "line_end": 294,
+          "quote": "return 303, headers, stream, extensions",
+          "status": "exact",
+          "verified_line_start": 294,
+          "verified_line_end": 294,
+          "actual_snippet": "        return 303, headers, stream, extensions"
+        },
+        {
+          "file": "httpx/_transports/base.py",
+          "line_start": 26,
+          "line_end": 26,
+          "quote": "def handle_request(self, request: Request) -> Response:",
+          "status": "exact",
+          "verified_line_start": 26,
+          "verified_line_end": 26,
+          "actual_snippet": "    def handle_request(self, request: Request) -> Response:"
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-008",
+      "title": "Event hooks documentation contradicts the compatibility guide on mutating requests/responses",
+      "severity": "medium",
+      "category": "doc_drift",
+      "summary": "docs/advanced/event-hooks.md explicitly says hooks may modify request and response objects (and its example mutates request headers), while docs/compatibility.md says callbacks cannot mutate the original request/response. Users cannot tell which contract holds; in practice request hooks receive the live Request, so the compatibility page is the inaccurate one.",
+      "recommendation": "Reconcile the two pages: state clearly that request hooks may mutate the outgoing request, and describe any caveats for response hooks.",
+      "evidence": [
+        {
+          "file": "docs/advanced/event-hooks.md",
+          "line_start": 40,
+          "line_end": 40,
+          "quote": "The hooks are also allowed to modify `request` and `response` objects.",
+          "status": "exact",
+          "verified_line_start": 40,
+          "verified_line_end": 40,
+          "actual_snippet": "The hooks are also allowed to modify `request` and `response` objects."
+        },
+        {
+          "file": "docs/compatibility.md",
+          "line_start": 226,
+          "line_end": 226,
+          "quote": "In HTTPX, event hooks may access properties of requests and responses, but event hook callbacks cannot mutate the original request/response.",
+          "status": "exact",
+          "verified_line_start": 226,
+          "verified_line_end": 226,
+          "actual_snippet": "In HTTPX, event hooks may access properties of requests and responses, but event hook callbacks cannot mutate the original request/response."
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-009",
+      "title": "Troubleshooting guide says HTTPS proxies are unsupported, contradicting the changelog",
+      "severity": "low",
+      "category": "doc_drift",
+      "summary": "docs/troubleshooting.md states HTTPX does not properly support HTTPS proxies 'at this time', but the 0.25.0 changelog records HTTPS proxy support as added, and the transport code passes a proxy SSL context to httpcore.HTTPProxy. The troubleshooting page steers users away from a supported configuration.",
+      "recommendation": "Update or remove the stale note, and document any remaining HTTPS-proxy limitations accurately.",
+      "evidence": [
+        {
+          "file": "docs/troubleshooting.md",
+          "line_start": 63,
+          "line_end": 63,
+          "quote": "**Resolution**: HTTPX does not properly support HTTPS proxies at this time.",
+          "status": "exact",
+          "verified_line_start": 63,
+          "verified_line_end": 63,
+          "actual_snippet": "**Resolution**: HTTPX does not properly support HTTPS proxies at this time. If that's something you're interested in having, please see [encode/httpx#1434](https://github.com/encode/httpx/issues/1434) and consider lending a hand there."
+        },
+        {
+          "file": "CHANGELOG.md",
+          "line_start": 118,
+          "line_end": 118,
+          "quote": "* Support HTTPS proxies. (#2845)",
+          "status": "exact",
+          "verified_line_start": 118,
+          "verified_line_end": 118,
+          "actual_snippet": "* Support HTTPS proxies. (#2845)"
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-010",
+      "title": "Compatibility guide claims charset_normalizer autodetection, but the default is plain utf-8",
+      "severity": "low",
+      "category": "doc_drift",
+      "summary": "docs/compatibility.md says HTTPX guesses response encodings with `charset_normalizer`, but the client default is `default_encoding=\"utf-8\"` and autodetection only happens if the user supplies a callable. The text-encodings guide correctly describes the utf-8 default, so the compatibility page misleads users about how decoding works.",
+      "recommendation": "Update docs/compatibility.md to describe the actual behaviour: utf-8 fallback unless `default_encoding` is set to a detection callable.",
+      "evidence": [
+        {
+          "file": "docs/compatibility.md",
+          "line_start": 101,
+          "line_end": 101,
+          "quote": "HTTPX makes a guess at the encoding to use for decoding the response using `charset_normalizer`.",
+          "status": "exact",
+          "verified_line_start": 101,
+          "verified_line_end": 101,
+          "actual_snippet": "For response bodies, assuming the server didn't send an explicit encoding then HTTPX will do its best to figure out an appropriate encoding. HTTPX makes a guess at the encoding to use for decoding the response using `charset_normalizer`. Fallback to that or any content with less than 32 octets will "
+        },
+        {
+          "file": "httpx/_client.py",
+          "line_start": 202,
+          "line_end": 202,
+          "quote": "default_encoding: str | typing.Callable[[bytes], str] = \"utf-8\",",
+          "status": "exact",
+          "verified_line_start": 202,
+          "verified_line_end": 202,
+          "actual_snippet": "        default_encoding: str | typing.Callable[[bytes], str] = \"utf-8\","
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    },
+    {
+      "finding_id": "WA-011",
+      "title": "WSGITransport docstring demonstrates the removed `Client(app=app)` shortcut",
+      "severity": "low",
+      "category": "doc_drift",
+      "summary": "The WSGITransport docstring shows `client = httpx.Client(app=app)`, but the `app` argument was removed from Client in 0.28.0 (the same docstring later shows the correct explicit `transport=...` style). Users copying the first snippet get a TypeError.",
+      "recommendation": "Remove the `Client(app=app)` snippet and keep only the explicit `httpx.WSGITransport(...)` + `transport=` form.",
+      "evidence": [
+        {
+          "file": "httpx/_transports/wsgi.py",
+          "line_start": 49,
+          "line_end": 51,
+          "quote": "client = httpx.Client(app=app)",
+          "status": "exact",
+          "verified_line_start": 49,
+          "verified_line_end": 51,
+          "actual_snippet": "    ```\n    client = httpx.Client(app=app)\n    ```"
+        },
+        {
+          "file": "CHANGELOG.md",
+          "line_start": 39,
+          "line_end": 39,
+          "quote": "* The deprecated `app` argument has now been removed.",
+          "status": "exact",
+          "verified_line_start": 39,
+          "verified_line_end": 39,
+          "actual_snippet": "* The deprecated `app` argument has now been removed."
+        }
+      ],
+      "verified": true,
+      "grounding_ratio": 1.0
+    }
+  ]
+}

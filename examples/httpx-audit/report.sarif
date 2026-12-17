@@ -1,0 +1,517 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "wholeaudit",
+          "version": "0.1.0",
+          "informationUri": "https://github.com/arman1o1/wholeaudit",
+          "rules": [
+            {
+              "id": "wholeaudit/reliability",
+              "name": "WholeAudit_reliability",
+              "shortDescription": {
+                "text": "Cross-file reliability finding"
+              }
+            },
+            {
+              "id": "wholeaudit/doc_drift",
+              "name": "WholeAudit_doc_drift",
+              "shortDescription": {
+                "text": "Cross-file doc drift finding"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "wholeaudit/reliability",
+          "level": "warning",
+          "message": {
+            "text": "[WA-001] Malformed Digest challenge with an empty value crashes with IndexError instead of ProtocolError: DigestAuth._parse_challenge() passes every parsed challenge value through `httpx._utils.unquote()`, which indexes `value[0]` unconditionally. A server can send a syntactically plausible but malformed `WWW-Authenticate: Digest realm=` header, producing an empty value; `unquote(\"\")` then raises `IndexError: string index out of range` rather than the intended `httpx.ProtocolError`. The surrounding code only converts `KeyError` into `ProtocolError`, so callers (e.g. `client.get(..., auth=httpx.DigestAuth(...))`) see an unexpected internal error for attacker-controlled response headers. Fix: Make `unquote()` empty-string safe (e.g. `if not value: return value` before indexing), and/or validate challenge values in `_parse_challenge()` and raise `ProtocolError` for empty realm/nonce values."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_utils.py"
+                },
+                "region": {
+                  "startLine": 91,
+                  "endLine": 92
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_auth.py"
+                },
+                "region": {
+                  "startLine": 238,
+                  "endLine": 240
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_auth.py"
+                },
+                "region": {
+                  "startLine": 251,
+                  "endLine": 253
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "warning",
+          "message": {
+            "text": "[WA-002] README and docs/index.md still claim Python 3.9+, while the package requires 3.10+: `pyproject.toml` sets `requires-python = \">=3.10\"` and the 0.29.0 changelog states the minimum supported Python is now 3.10, but both the README and the documentation landing page advertise Python 3.9+. Users on 3.9 will believe the project supports them and hit installation or syntax failures. Fix: Update the README and docs/index.md to state Python 3.10+, ideally deriving the statement from the same source as `pyproject.toml`."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "README.md"
+                },
+                "region": {
+                  "startLine": 104,
+                  "endLine": 104
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/index.md"
+                },
+                "region": {
+                  "startLine": 148,
+                  "endLine": 148
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "pyproject.toml"
+                },
+                "region": {
+                  "startLine": 9,
+                  "endLine": 9
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "warning",
+          "message": {
+            "text": "[WA-003] Dependency documentation lists `sniffio` but the package depends on `anyio`: The README and docs/index.md dependency sections list `sniffio` for async-library autodetection, but `pyproject.toml` declares `anyio` as a runtime dependency (and `sniffio` is no longer a direct dependency). Anyone reconstructing the environment from the docs, or auditing dependencies, gets a mismatched picture of what HTTPX actually installs. Fix: Replace the `sniffio` entry with `anyio` in README.md and docs/index.md (and mention sniffio only if it is genuinely a direct dependency)."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "README.md"
+                },
+                "region": {
+                  "startLine": 130,
+                  "endLine": 130
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/index.md"
+                },
+                "region": {
+                  "startLine": 113,
+                  "endLine": 113
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "pyproject.toml"
+                },
+                "region": {
+                  "startLine": 33,
+                  "endLine": 33
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "warning",
+          "message": {
+            "text": "[WA-004] API reference documents removed Response.next()/anext() methods: docs/api.md lists `.next()` and `.anext()` on `Response`, but these were removed in 0.16.0 in favour of the `next_request` attribute, and `httpx.Response` no longer defines them. Code written from the API reference will fail with AttributeError. Fix: Remove `.next()`/`.anext()` from docs/api.md and document `.next_request` (already listed at line 66) as the replacement."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/api.md"
+                },
+                "region": {
+                  "startLine": 81,
+                  "endLine": 81
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/api.md"
+                },
+                "region": {
+                  "startLine": 88,
+                  "endLine": 88
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_models.py"
+                },
+                "region": {
+                  "startLine": 538,
+                  "endLine": 538
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "warning",
+          "message": {
+            "text": "[WA-005] API reference documents URL.authority / URL.is_ssl and a copy_with(authority=...) argument that no longer exist: docs/api.md describes `URL.authority`, `URL.is_ssl`, and `URL.copy_with([scheme], [authority], ...)`. The URL class exposes `netloc` (not `authority`), has no `is_ssl` property (removed in favour of `scheme == \"https\"`), and `URL.__init__` rejects an `authority` keyword (the allowed set contains `netloc`). The documented API therefore does not match the implementation. Fix: Update docs/api.md: replace `.authority` with `.netloc`, drop `.is_ssl`, and change `copy_with` to list valid keywords such as `netloc`, `raw_path`, etc."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/api.md"
+                },
+                "region": {
+                  "startLine": 119,
+                  "endLine": 119
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/api.md"
+                },
+                "region": {
+                  "startLine": 126,
+                  "endLine": 126
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/api.md"
+                },
+                "region": {
+                  "startLine": 129,
+                  "endLine": 129
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_urls.py"
+                },
+                "region": {
+                  "startLine": 79,
+                  "endLine": 92
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "warning",
+          "message": {
+            "text": "[WA-006] Transports docs use a non-existent `httpx.Mounts` class and a syntactically invalid dict: The custom-transport example in docs/advanced/transports.md constructs `httpx.Mounts({...})`, but no `Mounts` class is exported by httpx (mounts are passed as a plain mapping to `Client(mounts=...)`). The example dictionary is also missing a comma between the `'http://'` and `'https://'` entries, so the snippet cannot run even if `Mounts` existed. Fix: Rewrite the example to use `mounts = {...}` passed via `httpx.Client(mounts=mounts)` (or a transport swap), and add the missing comma."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/advanced/transports.md"
+                },
+                "region": {
+                  "startLine": 190,
+                  "endLine": 194
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/advanced/transports.md"
+                },
+                "region": {
+                  "startLine": 191,
+                  "endLine": 192
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_client.py"
+                },
+                "region": {
+                  "startLine": 652,
+                  "endLine": 652
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "warning",
+          "message": {
+            "text": "[WA-007] Custom transport example documents the pre-0.18 handle_request signature: docs/advanced/transports.md shows a `BaseTransport` subclass implementing `handle_request(self, method, url, headers, stream, extensions)` and returning a `(status, headers, stream, extensions)` tuple. The current Transport API is `handle_request(request: Request) -> Response`; following the documentation produces a transport that fails at runtime. Fix: Replace the example with the current API (accept a `Request`, return a `Response`), matching the `BaseTransport.handle_request` docstring."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/advanced/transports.md"
+                },
+                "region": {
+                  "startLine": 285,
+                  "endLine": 285
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/advanced/transports.md"
+                },
+                "region": {
+                  "startLine": 294,
+                  "endLine": 294
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_transports/base.py"
+                },
+                "region": {
+                  "startLine": 26,
+                  "endLine": 26
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "warning",
+          "message": {
+            "text": "[WA-008] Event hooks documentation contradicts the compatibility guide on mutating requests/responses: docs/advanced/event-hooks.md explicitly says hooks may modify request and response objects (and its example mutates request headers), while docs/compatibility.md says callbacks cannot mutate the original request/response. Users cannot tell which contract holds; in practice request hooks receive the live Request, so the compatibility page is the inaccurate one. Fix: Reconcile the two pages: state clearly that request hooks may mutate the outgoing request, and describe any caveats for response hooks."
+          },
+          "properties": {
+            "severity": "medium",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/advanced/event-hooks.md"
+                },
+                "region": {
+                  "startLine": 40,
+                  "endLine": 40
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/compatibility.md"
+                },
+                "region": {
+                  "startLine": 226,
+                  "endLine": 226
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "note",
+          "message": {
+            "text": "[WA-009] Troubleshooting guide says HTTPS proxies are unsupported, contradicting the changelog: docs/troubleshooting.md states HTTPX does not properly support HTTPS proxies 'at this time', but the 0.25.0 changelog records HTTPS proxy support as added, and the transport code passes a proxy SSL context to httpcore.HTTPProxy. The troubleshooting page steers users away from a supported configuration. Fix: Update or remove the stale note, and document any remaining HTTPS-proxy limitations accurately."
+          },
+          "properties": {
+            "severity": "low",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/troubleshooting.md"
+                },
+                "region": {
+                  "startLine": 63,
+                  "endLine": 63
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "CHANGELOG.md"
+                },
+                "region": {
+                  "startLine": 118,
+                  "endLine": 118
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "note",
+          "message": {
+            "text": "[WA-010] Compatibility guide claims charset_normalizer autodetection, but the default is plain utf-8: docs/compatibility.md says HTTPX guesses response encodings with `charset_normalizer`, but the client default is `default_encoding=\"utf-8\"` and autodetection only happens if the user supplies a callable. The text-encodings guide correctly describes the utf-8 default, so the compatibility page misleads users about how decoding works. Fix: Update docs/compatibility.md to describe the actual behaviour: utf-8 fallback unless `default_encoding` is set to a detection callable."
+          },
+          "properties": {
+            "severity": "low",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docs/compatibility.md"
+                },
+                "region": {
+                  "startLine": 101,
+                  "endLine": 101
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_client.py"
+                },
+                "region": {
+                  "startLine": 202,
+                  "endLine": 202
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "wholeaudit/doc_drift",
+          "level": "note",
+          "message": {
+            "text": "[WA-011] WSGITransport docstring demonstrates the removed `Client(app=app)` shortcut: The WSGITransport docstring shows `client = httpx.Client(app=app)`, but the `app` argument was removed from Client in 0.28.0 (the same docstring later shows the correct explicit `transport=...` style). Users copying the first snippet get a TypeError. Fix: Remove the `Client(app=app)` snippet and keep only the explicit `httpx.WSGITransport(...)` + `transport=` form."
+          },
+          "properties": {
+            "severity": "low",
+            "verified": true,
+            "grounding_ratio": 1.0
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "httpx/_transports/wsgi.py"
+                },
+                "region": {
+                  "startLine": 49,
+                  "endLine": 51
+                }
+              }
+            },
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "CHANGELOG.md"
+                },
+                "region": {
+                  "startLine": 39,
+                  "endLine": 39
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
